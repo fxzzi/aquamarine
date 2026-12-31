@@ -228,8 +228,8 @@ void Aquamarine::CDRMAtomicRequest::addConnector(Hyprutils::Memory::CSharedPoint
     bool           maxBpcEmitted  = false;
 
     if (enable) {
-        drmModeModeInfo* currentMode = connector->getCurrentMode();
-        bool             modeDiffers = true;
+        drmModeModeInfo* currentMode = forceConnProps ? connector->getCurrentMode() : nullptr;
+        bool             modeDiffers = forceConnProps;
         if (currentMode) {
             modeDiffers = memcmp(currentMode, &data.modeInfo, sizeof(drmModeModeInfo)) != 0;
             free(currentMode);
