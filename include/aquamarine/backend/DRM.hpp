@@ -7,6 +7,7 @@
 #include "FrameScheduler.hpp"
 #include <hyprutils/memory/WeakPtr.hpp>
 #include <hyprutils/memory/Atomic.hpp>
+#include <hyprutils/os/FileDescriptor.hpp>
 #include <wayland-client.h>
 #include <xf86drmMode.h>
 #include <memory>
@@ -288,11 +289,13 @@ namespace Aquamarine {
         bool                                                               lastCommitNoBuffer = true;
         uint64_t                                                           asyncOwnerID = 0, pendingAsyncCommit = 0;
         bool                                                               asyncCommitEventPending = false;
+        bool                                                               cursorMoveDeferred      = false;
         Hyprutils::Memory::CAtomicSharedPointer<CDRMCursorPositionMailbox> cursorMailbox;
 
         friend struct SDRMConnector;
         friend class CDRMLease;
         friend class CDRMBackend;
+        friend class CDRMAtomicImpl;
     };
 
     struct SDRMConnectorCommitData {
@@ -528,6 +531,9 @@ namespace Aquamarine {
         bool     pauseCommitQueue(uint64_t queueKey);
         void     resumeCommitQueue(uint64_t queueKey);
         uint64_t nextAsyncOwnerID();
+        void     armCursorTimer(int32_t refresh);
+        void     dispatchCursorTimer();
+        void     flushCursorMove(Hyprutils::Memory::CSharedPointer<SDRMConnector> connector);
 
         Hyprutils::Memory::CSharedPointer<CSessionDevice>     gpu;
         Hyprutils::Memory::CSharedPointer<IDRMImplementation> impl;
@@ -554,6 +560,8 @@ namespace Aquamarine {
         uintptr_t                                                     nextPageFlipID();
         Hyprutils::Memory::CUniquePointer<CDRMCommitThread>           commitThread;
         std::chrono::microseconds                                     commitLeadTime = std::chrono::microseconds{2000};
+        Hyprutils::OS::CFileDescriptor                                cursorTimer;
+        bool                                                          cursorTimerArmed = false;
 
         Hyprutils::Memory::CSharedPointer<CDRMDumbAllocator>          dumbAllocator;
         bool                                                          cpuCopyFallback = false;

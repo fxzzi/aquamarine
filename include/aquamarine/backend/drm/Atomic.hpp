@@ -16,6 +16,7 @@ namespace Aquamarine {
                                                                           uint32_t& flags);
 
       private:
+        bool                                         canMoveCursorDirectly(Hyprutils::Memory::CSharedPointer<SDRMConnector> connector);
         bool                                         prepareConnector(Hyprutils::Memory::CSharedPointer<SDRMConnector> connector, SDRMConnectorCommitData& data);
 
         Hyprutils::Memory::CWeakPointer<CDRMBackend> backend;

@@ -725,14 +725,49 @@ bool Aquamarine::CDRMAtomicImpl::reset() {
     return ok;
 }
 
+bool Aquamarine::CDRMAtomicImpl::canMoveCursorDirectly(SP<SDRMConnector> connector) {
+    // only nvidia doesn't queue a flip for these, elsewhere the next frame could fail with EBUSY
+    if (backend->driver != AQ_BACKEND_GPU_DRIVER_NVIDIA || !backend->cursorTimer.isValid() || !backend->sessionActive())
+        return false;
+
+    const auto& OUTPUT = connector->output;
+    const auto& STATE  = OUTPUT->state->state();
+
+    if (connector->status != DRM_MODE_CONNECTED || !OUTPUT->enabledState || OUTPUT->lastCommitNoBuffer || (OUTPUT->lease && OUTPUT->lease->active))
+        return false;
+
+    if (OUTPUT->vrrActive || STATE.adaptiveSync || STATE.presentationMode != AQ_OUTPUT_PRESENTATION_VSYNC)
+        return false;
+
+    return connector->crtc->cursor->front && !(STATE.committed & COutputState::AQ_OUTPUT_STATE_CURSOR_SHAPE);
+}
+
 bool Aquamarine::CDRMAtomicImpl::moveCursor(SP<SDRMConnector> connector, bool skipSchedule) {
-    if (!connector->output->cursorVisible || !connector->output->state->state().enabled || !connector->crtc || !connector->crtc->cursor)
+    const auto& OUTPUT = connector->output;
+    if (!OUTPUT->cursorVisible || !OUTPUT->state->state().enabled || !connector->crtc || !connector->crtc->cursor)
         return true;
 
-    if (!skipSchedule) {
-        TRACE(connector->backend->log(AQ_LOG_TRACE, "atomic moveCursor"));
-        connector->output->scheduleFrame(IOutput::AQ_SCHEDULE_CURSOR_MOVE);
+    if (skipSchedule)
+        return true;
+
+    TRACE(connector->backend->log(AQ_LOG_TRACE, "atomic moveCursor"));
+
+    if (!canMoveCursorDirectly(connector)) {
+        OUTPUT->scheduleFrame(IOutput::AQ_SCHEDULE_CURSOR_MOVE);
+        return true;
     }
 
+    if (backend->cursorTimerArmed || !connector->sched.canSchedule())
+        OUTPUT->cursorMoveDeferred = true;
+    else {
+        CDRMAtomicRequest request(backend);
+        request.planePropsPos(connector->crtc->cursor, OUTPUT->cursorPos - OUTPUT->cursorHotspot);
+        if (!request.commit(DRM_MODE_ATOMIC_NONBLOCK)) {
+            OUTPUT->scheduleFrame(IOutput::AQ_SCHEDULE_CURSOR_MOVE);
+            return true;
+        }
+    }
+
+    backend->armCursorTimer(connector->refresh);
     return true;
 }

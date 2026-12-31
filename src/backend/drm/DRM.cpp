@@ -20,6 +20,7 @@
 #include <system_error>
 #include <utility>
 #include <sys/mman.h>
+#include <sys/timerfd.h>
 #include <fcntl.h>
 #include <unistd.h>
 extern "C" {
@@ -62,7 +63,7 @@ static bool shouldSubmitCTM(SP<SDRMConnector> connector, const COutputState::SIn
     return connector->crtc->props.values.ctm && !connector->crtc->atomic.ctmStateKnown;
 }
 
-Aquamarine::CDRMBackend::CDRMBackend(SP<CBackend> backend_) : backend(backend_) {
+Aquamarine::CDRMBackend::CDRMBackend(SP<CBackend> backend_) : backend(backend_), cursorTimer(timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK)) {
     listeners.sessionActivate = backend->session->events.changeActive.listen([this] {
         if (backend->session->active) {
             // session got activated, we need to restore
@@ -1498,7 +1499,49 @@ std::vector<Hyprutils::Memory::CSharedPointer<SPollFD>> Aquamarine::CDRMBackend:
     std::vector<SP<SPollFD>> fds = {makeShared<SPollFD>(gpu->fd, [this]() { dispatchEvents(); })};
     if (commitThread)
         fds.emplace_back(makeShared<SPollFD>(commitThread->completionFD(), [this]() { dispatchCommitResults(); }));
+    if (cursorTimer.isValid())
+        fds.emplace_back(makeShared<SPollFD>(cursorTimer.get(), [this]() { dispatchCursorTimer(); }));
     return fds;
+}
+
+void Aquamarine::CDRMBackend::armCursorTimer(int32_t refresh) {
+    if (cursorTimerArmed)
+        return;
+
+    // slightly under a refresh, so timer jitter doesn't skip a vblank
+    const int64_t INTERVAL = 1000000000000LL / (refresh > 0 ? refresh : 60000) * 7 / 8;
+
+    itimerspec    ts    = {};
+    ts.it_value.tv_sec  = INTERVAL / 1000000000;
+    ts.it_value.tv_nsec = INTERVAL % 1000000000;
+
+    if (timerfd_settime(cursorTimer.get(), 0, &ts, nullptr)) {
+        backend->log(AQ_LOG_ERROR, std::format("drm: failed to arm the cursor timer: {}", strerror(errno)));
+        return;
+    }
+
+    cursorTimerArmed = true;
+}
+
+void Aquamarine::CDRMBackend::dispatchCursorTimer() {
+    uint64_t expirations = 0;
+    if (read(cursorTimer.get(), &expirations, sizeof(expirations)) < 0)
+        return;
+
+    cursorTimerArmed = false;
+
+    for (const auto& c : connectors) {
+        flushCursorMove(c);
+    }
+}
+
+void Aquamarine::CDRMBackend::flushCursorMove(SP<SDRMConnector> connector) {
+    if (!connector->output || !connector->output->cursorMoveDeferred)
+        return;
+
+    connector->output->cursorMoveDeferred = false;
+    cursorTimerArmed                      = false;
+    impl->moveCursor(connector);
 }
 
 int Aquamarine::CDRMBackend::drmFD() {
@@ -1605,6 +1648,12 @@ void Aquamarine::CDRMBackend::handlePageFlip(uintptr_t flipID, unsigned int seq,
         log(AQ_LOG_DEBUG, "drm: Ignoring a pf event from a disabled crtc / connector");
         return;
     }
+
+    // declared before frameRunning so that it runs after its release
+    CScopeGuard        flushCursor([this, &CONNECTOR] {
+        if (CONNECTOR->sched.canSchedule())
+            flushCursorMove(CONNECTOR);
+    });
 
     CFrameRunningGuard frameRunning(CONNECTOR->sched);
 
